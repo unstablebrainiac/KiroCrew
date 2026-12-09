@@ -1,0 +1,62 @@
+name: GC warm freeze soak
+
+# Measures the gateway with KIROCREW_GC_WARM_FREEZE off and on, side by side on one
+# runner, under one seeded chat workload (bench/gc_soak/soak.py). Three runs per
+# platform; odd runs boot the off arm first, even runs the on arm.
+
+on:
+  push:
+    branches: ["crew/kirocrew-builder/gc-freeze-soak"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    name: Soak (${{ matrix.os }}, run ${{ matrix.run }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+        run: [1, 2, 3]
+    defaults:
+      run:
+        shell: bash
+    env:
+      KIROCREW_PROFILE: standalone
+      KIROCREW_HARNESS_READY_TIMEOUT: "300"
+      SOAK_MINUTES: "150"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+      - name: Install
+        run: uv pip install --system -e ".[voice,desktop]" psutil
+      - name: Pre-compile
+        run: python -m compileall -q src/kiro_crew
+      - name: Soak
+        run: |
+          first=off
+          if [ $(( ${{ matrix.run }} % 2 )) -eq 0 ]; then first=on; fi
+          python bench/gc_soak/soak.py --out "soak-out/${{ matrix.os }}-run${{ matrix.run }}" \
+            --minutes "$SOAK_MINUTES" --seed ${{ matrix.run }} --first "$first"
+      - name: Summary
+        if: always()
+        run: python bench/gc_soak/analyze.py soak-out --out soak-out/summary || true
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: gc-soak-${{ matrix.os }}-run${{ matrix.run }}
+          path: soak-out
+          if-no-files-found: warn
