@@ -16,25 +16,25 @@ jobs:
   soak:
     name: Soak (${{ matrix.os }}, run ${{ matrix.run }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 240
+    timeout-minutes: 355
     strategy:
       fail-fast: false
       matrix:
-        # Second round. Round one (run 48270080549) measured ubuntu-24.04 and
-        # windows-2025 three times each and macos-15 once; GitHub cancelled the
-        # other two macos-15 jobs twice for want of an arm64 runner. This round
-        # adds macOS on both architectures.
+        # Third round: Linux only, run as long as a hosted job allows. In the
+        # 150-minute rounds two of three Linux runs grew about 10 MB/h faster with
+        # the freeze on and one 8 MB/h slower, so the Linux memory result needs
+        # longer runs to settle.
         include:
-          - {os: macos-15, run: 1}
-          - {os: macos-15-intel, run: 1}
-          - {os: macos-15-intel, run: 2}
+          - {os: ubuntu-24.04, run: 1}
+          - {os: ubuntu-24.04, run: 2}
+          - {os: ubuntu-24.04, run: 3}
     defaults:
       run:
         shell: bash
     env:
       KIROCREW_PROFILE: standalone
       KIROCREW_HARNESS_READY_TIMEOUT: "300"
-      SOAK_MINUTES: "150"
+      SOAK_MINUTES: "320"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
