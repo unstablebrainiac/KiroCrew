@@ -82,6 +82,17 @@ def arm_metrics(rows: list[dict], start: float, end: float, turns: int) -> dict:
     return out
 
 
+def gap_mb(off: list[dict], on: list[dict], lo: float, hi: float) -> float | None:
+    """Median of on-minus-off RSS over samples in [lo, hi), each on sample paired
+    with the off sample nearest in wall time."""
+    pairs = []
+    for r in on:
+        if lo <= r["wall"] < hi:
+            near = min(off, key=lambda o: abs(o["wall"] - r["wall"]))
+            pairs.append((r["rss"] - near["rss"]) / MB)
+    return statistics.median(pairs) if pairs else None
+
+
 def run_metrics(run: Path) -> dict:
     meta = json.loads((run / "meta.json").read_text(encoding="utf-8"))
     start, end = meta["workload_start"], meta["end"]
@@ -92,6 +103,17 @@ def run_metrics(run: Path) -> dict:
             "stats": stats,
             **arm_metrics(rows_for(run, info["pid"]), start, end, max(1, stats["turns"])),
         }
+    off = rows_for(run, meta["arms"]["off"]["pid"])
+    on = rows_for(run, meta["arms"]["on"]["pid"])
+    wend = meta["workload_end"]
+    early = gap_mb(off, on, start, start + 1800)
+    late = gap_mb(off, on, wend - 1800, wend)
+    # Stored on the "on" arm so the platform summary reads it like any metric;
+    # the "off" arm carries 0, so on-minus-off is the gap itself.
+    result["arms"]["on"]["rss_gap_first_30min_mb"] = early
+    result["arms"]["on"]["rss_gap_last_30min_mb"] = late
+    result["arms"]["off"]["rss_gap_first_30min_mb"] = 0.0
+    result["arms"]["off"]["rss_gap_last_30min_mb"] = 0.0
     return result
 
 
@@ -108,6 +130,8 @@ KEYS = [
     "rss_growth_mb",
     "rss_slope_mb_h",
     "rss_peak_mb",
+    "rss_gap_first_30min_mb",
+    "rss_gap_last_30min_mb",
     "private_growth_mb",
     "private_slope_mb_h",
     "gen2_count",

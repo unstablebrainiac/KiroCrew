@@ -1,8 +1,8 @@
 name: GC warm freeze soak
 
 # Measures the gateway with KIROCREW_GC_WARM_FREEZE off and on, side by side on one
-# runner, under one seeded chat workload (bench/gc_soak/soak.py). Three runs per
-# platform; odd runs boot the off arm first, even runs the on arm.
+# runner, under one seeded chat workload (bench/gc_soak/soak.py). Odd runs boot
+# the off arm first, even runs the on arm.
 
 on:
   push:
@@ -20,8 +20,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
-        run: [1, 2, 3]
+        # Second round. Round one (run 48270080549) measured ubuntu-24.04 and
+        # windows-2025 three times each and macos-15 once; GitHub cancelled the
+        # other two macos-15 jobs twice for want of an arm64 runner. This round
+        # adds macOS on both architectures.
+        include:
+          - {os: macos-15, run: 1}
+          - {os: macos-15-intel, run: 1}
+          - {os: macos-15-intel, run: 2}
     defaults:
       run:
         shell: bash
