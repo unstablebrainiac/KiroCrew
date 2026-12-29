@@ -396,6 +396,36 @@ def test_a_project_holding_its_kiro_home_starts_and_labels_its_kiro_folders_read
         assert written.wanted[name] == launcher.WRITABLE
 
 
+def test_an_absent_kiro_folder_a_write_folder_holds_is_made_and_labelled_read_only(
+    monkeypatch, tmp_path
+) -> None:
+    """A Kiro home in the project with no hooks, agents or settings folder yet gets
+    them before the labels are written, so the harness cannot create one later with
+    the project's writable label. An absent one no write folder holds is not made."""
+    repo = tmp_path / "home" / "repo"
+    kiro = repo / ".kiro"
+    kiro.mkdir(parents=True)
+    outside = tmp_path / "home" / ".kiro"
+    kiro_cli = [os.path.realpath(str(kiro / name)) for name in ("agents", "hooks", "settings")]
+    plan = {
+        "project": str(repo),
+        "write": [str(repo)],
+        "kiro_cli": [
+            *kiro_cli,
+            os.path.join(os.path.realpath(str(tmp_path / "home")), ".kiro", "hooks"),
+        ],
+        "kiro_hooks": [],
+        "kiro_home": [os.path.realpath(str(kiro))],
+    }
+    mask, written, _home = _keeper(monkeypatch, tmp_path, refuse=set(), **plan)
+    mask.apply(b"user")
+    for name in ("hooks", "agents", "settings"):
+        assert (kiro / name).is_dir()
+        assert written.wanted[f"home/repo/.kiro/{name}"] == launcher.EXPOSE
+    assert written.wanted["home/repo/.kiro"] == launcher.WRITABLE
+    assert not outside.exists()
+
+
 def test_a_kiro_folder_link_is_judged_where_it_leads(monkeypatch, tmp_path) -> None:
     """``settings`` and ``KIRO_HOME`` may be links. The plan names where they lead, and
     the launcher judges each folder where it really is, so the folder a link leads to

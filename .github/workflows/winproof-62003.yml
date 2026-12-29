@@ -1,0 +1,65 @@
+name: Windows real-machine proof 62003
+
+# Runs one command on one Windows machine twice: first with the base commit's
+# (HEAD^, a main commit) sandbox_windows_launcher.py, the only product file the change
+# touches, then with the change's own. The test file is the change's in both runs.
+
+on:
+  push:
+    branches: ["crew/kirocrew-builder/winproof-62003"]
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    name: Base vs head on one Windows machine
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      TEST: test/test_sandbox_windows_mask.py::test_a_masked_child_cannot_write_the_kiro_folders_its_project_holds test/test_sandbox_windows_mask.py::test_a_masked_child_cannot_read_a_planted_secret
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+      - name: Install
+        run: uv pip install --system -e ".[voice,desktop]" --group dev
+      - name: Machine
+        shell: pwsh
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          $cs = Get-CimInstance Win32_ComputerSystem
+          Write-Host "os=$($os.Caption) version=$($os.Version) arch=$($os.OSArchitecture)"
+          Write-Host "cpus=$($cs.NumberOfLogicalProcessors) memoryGiB=$([math]::Round($cs.TotalPhysicalMemory / 1GB, 1))"
+          Write-Host "commit=$(git rev-parse HEAD) base=$(git rev-parse HEAD^)"
+          Write-Host "launcher blob=$(git rev-parse HEAD:src/kiro_crew/sandbox_windows_launcher.py) base blob=$(git rev-parse HEAD^:src/kiro_crew/sandbox_windows_launcher.py)"
+          Write-Host "test blob=$(git rev-parse HEAD:test/test_sandbox_windows_mask.py)"
+      - name: Before (base launcher)
+        run: |
+          git checkout HEAD^ -- src/kiro_crew/sandbox_windows_launcher.py
+          git diff --stat HEAD^ -- src/kiro_crew/sandbox_windows_launcher.py
+          set +e
+          python -m pytest -v -rA -n0 --no-cov -p no:cacheprovider $TEST 2>&1 | tee before.log
+          echo "before rc=${PIPESTATUS[0]}"
+      - name: After (head launcher)
+        run: |
+          git checkout HEAD -- src/kiro_crew/sandbox_windows_launcher.py
+          git diff --stat HEAD -- src/kiro_crew/sandbox_windows_launcher.py
+          set -o pipefail
+          python -m pytest -v -rA -n0 --no-cov -p no:cacheprovider $TEST 2>&1 | tee after.log
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: winproof-62003
+          path: |
+            before.log
+            after.log
+          if-no-files-found: warn
