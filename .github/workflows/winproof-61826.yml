@@ -1,0 +1,107 @@
+name: Windows real-machine proof 61826
+
+# One Windows machine, a mapped drive on a real SMB share of this machine, reached through
+# a local relay that can stop answering or answer slowly. The same masked spawns run first
+# with the base commit's (HEAD^, a main commit) two product files, then with the change's.
+# A drive mapping belongs to the step's own session, so one step maps the drive and runs
+# both sides.
+
+on:
+  push:
+    branches: ["crew/kirocrew-builder/winproof-61826"]
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    name: Base vs head on one Windows machine
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      MODE_FILE: 'C:\kcproof-mode.txt'
+      SCENARIOS: blackhole@75 delay:0.1@75 delay:0.5@75 forward@75 unc:blackhole@75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+      - name: Install
+        shell: bash
+        run: uv pip install --system -e ".[voice,desktop]" --group dev
+      - name: Machine, share, relay, mapped drive, before and after
+        shell: pwsh
+        run: |
+          $files = @("src/kiro_crew/sandbox_roots_answer.py", "src/kiro_crew/sandbox_windows.py", "src/kiro_crew/windows_acl.py")
+          $os = Get-CimInstance Win32_OperatingSystem
+          $cs = Get-CimInstance Win32_ComputerSystem
+          Write-Host "os=$($os.Caption) version=$($os.Version) arch=$($os.OSArchitecture)"
+          Write-Host "cpus=$($cs.NumberOfLogicalProcessors) memoryGiB=$([math]::Round($cs.TotalPhysicalMemory / 1GB, 1))"
+          Write-Host "commit=$(git rev-parse HEAD) base=$(git rev-parse 'HEAD^')"
+          foreach ($f in $files) { Write-Host "$f head blob=$(git rev-parse "HEAD:$f") base blob=$(git rev-parse "HEAD^:$f")" }
+
+          New-Item -ItemType Directory -Force C:\kcproof\home\.kiro\crew, C:\kcproof\home\.aws | Out-Null
+          Set-Content C:\kcproof\home\.aws\credentials "placeholder"
+          New-SmbShare -Name kcproof -Path C:\kcproof -FullAccess Everyone | Format-List Name, Path
+          Add-Content C:\Windows\System32\drivers\etc\hosts "`n127.0.0.1 kcproof.test"
+          # A name for the loopback server, so the share path names a server and not an address.
+          # NTLM to a local alias needs the loopback check off and a named local account.
+          Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\Lsa -Name DisableLoopbackCheck -Value 1 -Type DWord
+          $pw = "Kc!" + [guid]::NewGuid().ToString("N")
+          net user kcproof $pw /add | Out-Null
+          Set-Content $env:MODE_FILE "forward"
+          Start-Process python -ArgumentList "winproof\relay.py", "8445", $env:MODE_FILE -RedirectStandardOutput relay.log -RedirectStandardError relay.err -WindowStyle Hidden
+          Start-Sleep 3
+          $env:KCPROOF_SERVER = "kcproof.test"
+          net use Z: \\kcproof.test\kcproof /TCPPORT:8445 /persistent:no /user:"$env:COMPUTERNAME\kcproof" $pw
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "mapping by name failed (exit $LASTEXITCODE); mapping by address"
+            $env:KCPROOF_SERVER = "127.0.0.1"
+            net use Z: \\127.0.0.1\kcproof /TCPPORT:8445 /persistent:no
+          }
+          Write-Host "server=$env:KCPROOF_SERVER"
+          Get-SmbMapping | Format-List LocalPath, RemotePath, Status
+          Get-SmbConnection | Format-Table ServerName, ShareName, Dialect
+          Get-ChildItem Z:\home -Force | Format-Table Name
+          Get-ChildItem "\\$env:KCPROOF_SERVER\kcproof\home" -Force | Format-Table Name
+          python -c "import ctypes; print('GetDriveTypeW(Z:\\)', ctypes.windll.kernel32.GetDriveTypeW('Z:\\'), '(4 = DRIVE_REMOTE)')"
+          Get-Content relay.log
+
+          $scenarios = $env:SCENARIOS.Split(' ')
+          git checkout 'HEAD^' -- @files
+          git diff --stat HEAD -- @files
+          python winproof\run.py before $env:MODE_FILE @scenarios 2>&1 | Tee-Object before.log
+          git checkout HEAD -- @files
+          git diff --stat HEAD -- @files
+          python winproof\run.py after $env:MODE_FILE @scenarios 2>&1 | Tee-Object after.log
+
+          Set-Content $env:MODE_FILE "forward"
+          net use Z: /delete /y
+      - name: Cleanup
+        if: always()
+        shell: pwsh
+        run: |
+          Set-Content $env:MODE_FILE "forward"
+          Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" | Where-Object { $_.CommandLine -like '*relay.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+          net use Z: /delete /y 2>$null
+          Remove-SmbShare -Name kcproof -Force -ErrorAction SilentlyContinue
+          net user kcproof /delete 2>$null
+          Remove-Item -Recurse -Force C:\kcproof -ErrorAction SilentlyContinue
+          Write-Host "share removed: $(-not (Get-SmbShare -Name kcproof -ErrorAction SilentlyContinue))"
+          Write-Host "folder removed: $(-not (Test-Path C:\kcproof))"
+          Write-Host "account removed: $(-not (Get-LocalUser kcproof -ErrorAction SilentlyContinue))"
+          Get-Content relay.log -ErrorAction SilentlyContinue | Select-Object -Last 60
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: winproof-61826
+          path: |
+            before.log
+            after.log
+            relay.log
+            relay.err
+          if-no-files-found: warn
